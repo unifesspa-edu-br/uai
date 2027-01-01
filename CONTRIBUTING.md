@@ -81,7 +81,7 @@ A protocol does not know another protocol or an engine. Add abstractions only wh
 
 ## Code
 
-- **Language:** code is entirely in English: names, comments, XML documentation, tests, logs, messages and error codes, configuration keys, database, migrations, and scripts (`CapacityReservation`, `AccessPolicy`). Documentation, commits, and PRs are in English. Issues are in Portuguese. Portal interface text is in English and stored in a translation file outside code.
+- **Language:** code is entirely in English: names, comments, XML documentation, tests, logs, messages and error codes, configuration keys, database, migrations, and scripts (`CapacityReservation`, `AccessPolicy`). Documentation, issues, commits, and PRs are in English. Portal interface text is in English and stored in a translation file outside code.
 - **Names:** express intent without abbreviations. External protocol fields retain their original names.
 - **C#:** `sealed` by default, file-scoped namespaces, `record` for immutable values, and no `!` to silence the compiler. A concept with its own rules is a type, not a loose `string`.
 - **Failures:** expected failures return typed results; exceptions are for unexpected failures.
