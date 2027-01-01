@@ -61,7 +61,8 @@ A protocol does not know another protocol or an engine. Add abstractions only wh
 
 - The route prefix determines the protocol and error format. `User-Agent`, headers, and body do not change this. Errors under `/admin/v1` use `ProblemDetails`.
 - An unknown, unauthorized, or differently loaded model is an error. Never switch models or use an external service without explicit configuration.
-- Reject unsupported features. Do not silently ignore fields or invent counts, signatures, or results. A missing value is not zero.
+- Reject features that the configured engine is known not to support; the document for each engine lists them. Forward unknown fields and values unchanged: the gateway never drops them silently, even if the engine may ignore them.
+- Do not invent counts, signatures, or results. A missing value is not zero.
 - Forward streaming incrementally, in order, and with bounded memory.
 - Cancellation reaches the engine, and the GPU reservation is released only after termination is confirmed. Do not retry after generation may have started.
 - Authorization, quota, and queueing are the same across all protocols.
@@ -72,7 +73,8 @@ A protocol does not know another protocol or an engine. Add abstractions only wh
 - **SSO only authenticates; the `Authorization` module authorizes.** Token roles, groups, or scopes do not grant access: `[Authorize(Roles = ...)]`, `IsInRole`, and reading those claims are forbidden.
 - Every endpoint requires authentication and a module permission; exceptions are declared and tested. An authenticated caller without a grant receives 403. Deny on uncertainty or failure.
 - Revocation applies to the next request, even with a valid token. Access changes are audited.
-- Conversations, documents, tool arguments, tokens, and authorization headers never go to logs, metrics, traces, databases, or error messages. Metrics do not identify people or requests.
+- Conversations, documents, tool arguments, tokens, and authorization headers never go to logs, metrics, traces, databases, or error messages created by the gateway. Metrics do not identify people or requests.
+- The original error body from an engine may quote the conversation. Return it only to the caller who made the request, and never record it.
 - The caller's credential is not forwarded to the engine. The network destination is always a configured backend, never an address from the request.
 - Tokens are validated by the platform library. External processes start without a shell, from an approved profile.
 - Report vulnerabilities privately to maintainers, not in a public issue. Revoke accidentally disclosed secrets immediately.
