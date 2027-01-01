@@ -10,9 +10,9 @@ What each engine supports is described separately.
 ## Main Consequences for UAI
 
 1. **Forward by default.** New Claude Code releases add `anthropic-beta` values, body fields, and headers. A closed list would break them, so UAI forwards what it does not know.
-2. **Reject only what the configured server is known not to support**, with status 400, before the queue, and with a message the client recognizes. The client then repeats the request without the feature.
+2. **Reject only what the configured server is known not to support**, with status 400 and before the queue. In the cases listed in [Responses and Errors](#responses-and-errors), the client can repeat the request without the feature. Do not assume recovery in any other case: the person may see the error.
 3. **Do not buffer the stream.** Events, including `ping`, are forwarded in order as they arrive.
-4. **The client gives up after about 5 minutes without a response.** Queue, connection, and time to the first event must fit in this time.
+4. **By default, the client gives up after about 5 minutes without a response.** Queue, connection, and time to the first event must fit in this time.
 5. **A failure may cause a second generation.** The previous one must be confirmed as finished before its position is reused.
 6. **The client assumes a context of 1 million tokens for an unknown model.** The real limit must be set in the client.
 7. **Requests carry conversations, directory paths, and identifiers.** Headers and bodies are never logged.
@@ -34,19 +34,32 @@ UAI receives these routes under `/anthropic`. *Measured:* the client keeps this 
 
 | Header | UAI decision |
 |---|---|
-| `anthropic-version`, `anthropic-beta`, and any other `anthropic-*` | Forward unchanged |
+| `anthropic-version`, currently `2023-06-01` | Forward unchanged |
+| `anthropic-beta`, a list separated by commas | Forward unchanged |
+| Any other `anthropic-*` | Forward unchanged |
 | `authorization`, `x-api-key` | Consume. Never log or forward; UAI uses the credential of the configured server |
 | `x-claude-code-*` | Consume. They identify the session, the agent, and the kind of request, not a person |
 | `user-agent`, `x-app`, `x-stainless-*` | Consume |
 | `host`, `connection`, `content-length`, `accept-encoding` | Set by each connection |
 
-Consumed headers never decide protocol, identity, or permission.
+Consumed headers, except the credential, never decide protocol, identity, or permission.
+
+*Measured:* these `anthropic-beta` values were sent. The list is a record of one version, **not** a list of allowed values.
+
+| Situation | Values |
+|---|---|
+| Most generations | `claude-code-20250219`, `interleaved-thinking-2025-05-14`, `effort-2025-11-24`, `context-management-2025-06-27`, `thinking-token-count-2026-05-13`, `thinking-display-updates-2026-08-18`, `redact-thinking-2026-02-12`, `mid-conversation-tool-changes-2026-07-01`, `advanced-tool-use-2025-11-20` |
+| Auxiliary terminal calls | `structured-outputs-2025-12-15` |
+| Automatic permission mode | `dangerous-tool-use-2026-09-03`, `afk-mode-2026-01-31` |
+| Context summary | `fallback-credit-2026-06-01` |
+| Model known to the client | `per-turn-control-2026-07-01` |
+| Token counting | `token-counting-2024-11-01` |
 
 ## Request Body
 
-Every field and block type is forwarded unchanged, including those not listed here. UAI changes only `model`, from the public name to the server name.
+Every field and block type is forwarded unchanged, including those not listed here. UAI changes only `model`, from the public name to the server name. For servers that ignore unknown fields without an error, this default depends on the first [open decision](#open-decisions).
 
-An `anthropic-beta` value and its body field work as a pair. Forwarding one without the other causes a 400.
+Some features pair an `anthropic-beta` value with a body field, as shown below. Forwarding one without the other can cause a 400. Others use only the header, such as interleaved reasoning, or only the body, such as `cache_control`.
 
 | Item | What to know | Extra care in UAI |
 |---|---|---|
@@ -71,34 +84,47 @@ Requests with `safeguards` can be about 1 MB larger, which affects the request s
 |---|---|
 | `content-type` | `text/event-stream` when streaming |
 | Events | Forward in order through `message_delta` and `message_stop`, including unknown types |
-| `retry-after` | Whole seconds, at most 60. A higher value stops the retries |
+| `retry-after` | Whole seconds, at most 60. A higher value stops the retries, unless `CLAUDE_CODE_RETRY_WATCHDOG` is set |
 | `x-should-retry` | Forward unchanged. `false` marks the error as not retryable |
 | `anthropic-ratelimit-unified-*` | Forward unchanged |
-| Error body of an Anthropic-format server | Forward unchanged, because the client matches its wording. See [Open Decisions](#open-decisions) |
+| Error body of an Anthropic-format server | The client matches its wording, so the guide requires forwarding it unchanged. Depends on the second [open decision](#open-decisions) |
 | Error created by UAI | Anthropic format: `type`, `error.type`, `error.message`, and `request_id` |
 
-The client recognizes these messages in a 400:
+The client recovers from a 400 only in specific cases. Recovery from `context_management` requires version 2.1.304, from tool search 2.1.305, from the `effort` beta value 2.1.310, and from most other beta values 2.1.314.
 
 | Cause | Message | Reaction |
 |---|---|---|
 | Context exceeded | `prompt is too long` or `capability_rejected: prompt_too_long` | Summarizes the conversation |
-| `anthropic-beta` value | `capability_rejected: beta_header:` followed by the value | Repeats once without a value the retry covers |
+| `anthropic-beta` value | `capability_rejected: beta_header:` followed by the value | Repeats once without the value, if the client knows it. A value the person added stays, and the request keeps failing |
 | `context_management` | `context_management: Extra inputs are not permitted` | Repeats once without it |
 | `output_config.effort` | The field name with `Extra inputs are not permitted` | Repeats once without it |
+| `thinking.type` | A message saying that `adaptive` or `enabled` is not supported | Repeats once with the other type and keeps the field |
+| `cache_control` in a `system` message | A message that rejects only this marker | Repeats once with the marker on another message |
 | Role `system` in `messages` | For example, `Unexpected role "system"` | Repeats once with the text in user messages |
 | Reasoning signature | `capability_rejected: thinking_signature` | Repeats without earlier reasoning |
 | `defer_loading` | A message that names tool search, or an unknown cause | Repeats without tool search |
-| `safeguards` | A message that names the field or its beta value | Can use its own review requests, only until 2027-02-16 |
+| `safeguards` | A message that names the field or its beta value | May use its own review requests, or deny the action. See below |
+| Other tool fields, such as `strict` | Any | No recovery: the person sees the error |
+
+**Automatic permission mode** depends on the server review. Without it, the client's own review may not exist:
+
+- it ends on 2027-02-16 in version 2.1.345 or later;
+- since version 2.1.319, it may already be missing when `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` is set, because that variable turns off feature-flag fetching;
+- an incomplete or unreadable response causes the action to be denied.
+
+UAI must not promise this mode with a server that does not return `safeguard_results`.
 
 Other statuses:
 
 - 404: *measured*, one repetition without streaming, then an error about the model.
 - 413: *measured*, no repetition. The client asks for less content.
-- 429, 529, and server errors: see the next section.
+- 429, 500, 502, 503, 504, and 529: see [Failure Before the Response](#failure-before-the-response).
 
 ## Waiting, Retries, and Cancellation
 
 ### Time Limits
+
+These are the defaults through a configured address. `CLAUDE_STREAM_IDLE_TIMEOUT_MS`, `CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS`, and `API_TIMEOUT_MS` change them in the client.
 
 | Situation | Client limit |
 |---|---|
@@ -111,31 +137,46 @@ A stuck server that keeps sending `ping` holds its position for about 10 minutes
 
 ### Failure Before the Response
 
-The client retries up to 10 times with increasing intervals. It waits at least the time in `retry-after`.
+By default, the client retries up to 10 times with increasing intervals, and waits at least the time in `retry-after`. `CLAUDE_CODE_MAX_RETRIES` changes the number, up to 15. `CLAUDE_CODE_RETRY_WATCHDOG`, meant for unattended sessions, keeps retrying 429 and 529 beyond that number, with documented exceptions such as `x-should-retry: false`, and raises the default for other temporary errors to 300.
 
-- *Measured:* the 10 retries took about 180 seconds in total with 429 and 529.
+- *Measured:* the 10 retries took about 180 seconds in total with 429 and 529. With 500, 502, 503, and 504, the intervals were the same during the 40 seconds observed.
 - *Measured:* `x-should-retry: false` prevented the retries with 429, 502, 503, 504, and 529.
 
 ### Failure During the Response
 
 | Failure | Reaction |
 |---|---|
-| `error` event before content or in an unfinished text | *Measured:* immediate repetition without streaming |
-| Connection closed before any complete block | Repetition. *Measured:* with streaming, after about 0.6 second |
-| Any failure after a complete text block or tool call | No repetition. The client keeps what is complete, runs the finished tool calls, and continues |
+| `error` event before content, or in an unfinished text without earlier reasoning | *Measured:* immediate repetition without streaming |
+| Connection closed before any complete block, including reasoning | Repetition. *Measured:* with streaming, after about 0.6 second |
+| Server error or closed connection after reasoning ends, before any text or tool call | Repetition, at most twice |
+| Silence up to the time limit, before any content or at that same point | Repetition, at most once |
+| Failure after a complete text block or tool call, or after one starts once reasoning has ended | No repetition. The client keeps what is complete, runs the finished tool calls, and continues |
 
 `CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK=1` disables the repetition without streaming.
 
-### Cancellation and Parallel Calls
+### Cancellation
 
-- *Measured:* when the person interrupts, the client closes the connection at once and sends no other notice. UAI must treat the closed connection as a cancellation.
-- *Measured:* the first terminal turn makes three calls almost at once. With one generation at a time, two of them wait in the queue.
-- Subagents make their own calls, in parallel with the main one.
+*Measured:* when the person interrupts, the client closes the connection at once and sends no other notice. UAI must treat the closed connection as a cancellation.
+
+### Auxiliary and Parallel Calls
+
+*Measured:*
+
+| Situation | Calls |
+|---|---|
+| Print mode (`-p`) | One per step, without auxiliary calls |
+| First terminal turn | The main call and two without tools, almost at once |
+| Later terminal turns | The main call and, in most cases, one without tools |
+| Subagent | Its own call, in parallel with the main one |
+| Context summary | Two identical calls at the same time, then the main one |
+| Interrupted response | One without tools, right after the interruption |
+
+With one generation at a time, the extra calls wait in the queue.
 
 ## Model Selection and Context
 
 - The client sends the configured model name unchanged. UAI rejects an unknown name with 404 and never replaces it.
-- Background tasks use the main model unless `ANTHROPIC_DEFAULT_HAIKU_MODEL` is set. That name must also exist in the catalog.
+- Background tasks use the main model, with two exceptions. `ANTHROPIC_DEFAULT_HAIKU_MODEL` selects another name, which must exist in the catalog. When the credential comes from `ANTHROPIC_API_KEY` or `apiKeyHelper` and `ANTHROPIC_AUTH_TOKEN` is not set, they may use the default Haiku model, which UAI rejects if it is not in the catalog. Setting both variables below avoids this.
 - `CLAUDE_CODE_MAX_CONTEXT_TOKENS` sets the real context. It works on its own only for a name the client does not recognize and that does not contain `[1m]`.
 - A name that contains a known Claude model name is treated as that model. Local models must not use such names.
 - Model discovery shows only names containing `claude` or `anthropic`, so local models are chosen by configuration. The list must arrive within 3 seconds and without a redirect.
@@ -148,15 +189,17 @@ The client retries up to 10 times with increasing intervals. It waits at least t
 | `ANTHROPIC_AUTH_TOKEN` | UAI credential; a fake value while UAI has no authentication |
 | `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` | Names from the UAI catalog |
 | `CLAUDE_CODE_MAX_CONTEXT_TOKENS` | Proven context of the model |
-| `CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK=1` | Avoids a second generation after a failure during the response |
-| `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1` | Avoid connections to other servers |
+| `CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK=1` | Avoids the repetition without streaming after a failure during the response |
+| `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `DISABLE_AUTOUPDATER=1`, `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1` | Reduce connections to other servers |
 | `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1` | Only if the server rejects pre-release features. It does not remove `effort`, `thinking`, or the `system` role |
 
-*Measured:* without the two traffic variables, the client looked up `api.anthropic.com`, `raw.githubusercontent.com`, `downloads.claude.ai`, and `github.com`. With them and `DISABLE_AUTOUPDATER=1`, it looked up no external name at startup, in one turn, or in `/context`. Fast mode and the web page tool also call `api.anthropic.com` directly.
+*Measured:* without the three traffic variables, the client looked up `api.anthropic.com`, `raw.githubusercontent.com`, `downloads.claude.ai`, and `github.com`. With them, it looked up no external name at startup, in one turn, or in `/context`. This is not a general block: internet tools were not measured, and the web page tool and the fast mode availability check call `api.anthropic.com` directly. Only a network rule guarantees isolation.
 
 UAI cannot depend on this configuration: it must handle the default behavior as well.
 
 ## Open Decisions
+
+Both must be settled before the forwarding code is written.
 
 1. **Servers that ignore unknown fields.** If a server accepts a field it does not know without an error, neither the client nor UAI notices that a new feature had no effect. `CONTRIBUTING.md` forbids silently ignoring fields, but a closed list breaks new client versions.
 2. **Error bodies from the server.** The client needs the original wording to recover, but the text may quote the conversation or reveal internal details. `CONTRIBUTING.md` forbids conversations in error messages.
