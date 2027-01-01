@@ -57,7 +57,7 @@ Consumed headers, except the credential, never decide protocol, identity, or per
 
 ## Request Body
 
-Every field and block type is forwarded unchanged, including those not listed here. UAI changes only `model`, from the public name to the server name. For servers that ignore unknown fields without an error, this default depends on the first [open decision](#open-decisions).
+Every field and block type is forwarded unchanged, including those not listed here. UAI changes only `model`, from the public name to the server name. This includes servers that ignore unknown fields without an error. See [Decisions](#decisions).
 
 Some features pair an `anthropic-beta` value with a body field, as shown below. Forwarding one without the other can cause a 400. Others use only the header, such as interleaved reasoning, or only the body, such as `cache_control`.
 
@@ -87,7 +87,7 @@ Requests with `safeguards` can be about 1 MB larger, which affects the request s
 | `retry-after` | Whole seconds, at most 60. A higher value stops the retries, unless `CLAUDE_CODE_RETRY_WATCHDOG` is set |
 | `x-should-retry` | Forward unchanged. `false` marks the error as not retryable |
 | `anthropic-ratelimit-unified-*` | Forward unchanged |
-| Error body of an Anthropic-format server | The client matches its wording, so the guide requires forwarding it unchanged. Depends on the second [open decision](#open-decisions) |
+| Error body of an Anthropic-format server | The client matches its wording, so forward it unchanged, only to the caller who made the request. Never record it. See [Decisions](#decisions) |
 | Error created by UAI | Anthropic format: `type`, `error.type`, `error.message`, and `request_id` |
 
 The client recovers from a 400 only in specific cases. Recovery from `context_management` requires version 2.1.304, from tool search 2.1.305, from the `effort` beta value 2.1.310, and from most other beta values 2.1.314.
@@ -197,12 +197,10 @@ With one generation at a time, the extra calls wait in the queue.
 
 UAI cannot depend on this configuration: it must handle the default behavior as well.
 
-## Open Decisions
+## Decisions
 
-Both must be settled before the forwarding code is written.
-
-1. **Servers that ignore unknown fields.** If a server accepts a field it does not know without an error, neither the client nor UAI notices that a new feature had no effect. `CONTRIBUTING.md` forbids silently ignoring fields, but a closed list breaks new client versions.
-2. **Error bodies from the server.** The client needs the original wording to recover, but the text may quote the conversation or reveal internal details. `CONTRIBUTING.md` forbids conversations in error messages.
+1. **Servers that ignore unknown fields.** UAI forwards the field anyway, because a closed list breaks new client versions. The document for each engine lists the features UAI must reject. Until a new feature is listed, it may have no effect, and neither the client nor UAI notices.
+2. **Error bodies from the server.** UAI returns the original text only to the caller who made the request, because the client needs the wording to recover. The text may quote the conversation, so it never goes to logs, metrics, traces, or databases. Errors created by UAI never contain conversations.
 
 ## Not Verified
 
